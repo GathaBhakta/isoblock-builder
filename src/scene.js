@@ -169,7 +169,10 @@ export class IsoScene {
 
   _frustum() {
     const { cols, rows, cellSize } = this.grid;
-    return Math.max(cols, rows) * cellSize * 1.8;
+    const s = cellSize;
+    if (this.viewMode === '2d') return Math.max(cols * s, rows * s) * 1.3;
+    // ISO: diamond projection is wider than the grid's bounding box
+    return (cols + rows) * s * 0.85;
   }
 
   _camTargetForMode(mode) {
@@ -190,7 +193,8 @@ export class IsoScene {
       // elevation ≈ 35.26°, azimuth = 45°
       const dist = D * 1.5;
       return {
-        position: new THREE.Vector3(x + dist, dist * 0.816, z + dist),
+        // Y = dist gives true isometric elevation (arctan(1/√2) ≈ 35.26°)
+      position: new THREE.Vector3(x + dist, dist, z + dist),
         lookAt: new THREE.Vector3(x, 0, z),
         up: new THREE.Vector3(0, 1, 0),
       };
@@ -371,7 +375,7 @@ export class IsoScene {
     if (hit) {
       this._painting = true;
       this._paintAction = 'set';
-      if (this.onCellInteract) this.onCellInteract(hit.col, hit.row, 'click', e.shiftKey);
+      if (this.onCellInteract) this.onCellInteract(hit.col, hit.row, 'click', e.shiftKey, hit.fromMesh);
     } else {
       // Click on empty area → deselect
       if (!e.shiftKey) this.clearSelection();
@@ -399,7 +403,7 @@ export class IsoScene {
 
     // Paint drag
     if (this._painting && this.viewMode !== '3d' && hit) {
-      if (this.onCellInteract) this.onCellInteract(hit.col, hit.row, 'click', false);
+      if (this.onCellInteract) this.onCellInteract(hit.col, hit.row, 'click', false, hit.fromMesh);
     }
   }
 

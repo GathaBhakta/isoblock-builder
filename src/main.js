@@ -15,7 +15,7 @@ class App {
     const container = document.getElementById('canvas-wrap');
     this.scene = new IsoScene(container, this.grid);
 
-    this.scene.onCellInteract = (col, row, action, isShift) => {
+    this.scene.onCellInteract = (col, row, action, isShift, fromMesh) => {
       if (action === 'delete') {
         this.grid.delete(col, row);
         this.scene.clearSelection();
@@ -25,19 +25,26 @@ class App {
         return;
       }
 
-      // Place or update cell with current tool
-      this.grid.set(col, row, {
-        h: this.tool.h,
-        color: this.tool.color,
-        shape: this.tool.shape,
-      });
+      const existingCell = this.grid.get(col, row);
 
-      const keys = this.scene.selectCell(col, row, isShift);
-      this.scene.rebuildCells();
-      updateCellEditor(this);
-
-      const cell = this.grid.get(col, row);
-      this._setStatus(`(${col}, ${row}) · h${cell.h} · ${cell.shape}`);
+      if (fromMesh && existingCell) {
+        // Clicking an existing cell: select only, don't overwrite
+        this.scene.selectCell(col, row, isShift);
+        updateCellEditor(this);
+        this._setStatus(`(${col}, ${row}) · h${existingCell.h} · ${existingCell.shape} · ${existingCell.color}`);
+      } else {
+        // Clicking empty ground: place new cell with current tool
+        this.grid.set(col, row, {
+          h: this.tool.h,
+          color: this.tool.color,
+          shape: this.tool.shape,
+        });
+        this.scene.selectCell(col, row, isShift);
+        this.scene.rebuildCells();
+        updateCellEditor(this);
+        const cell = this.grid.get(col, row);
+        this._setStatus(`Placed (${col}, ${row}) · h${cell.h} · ${cell.shape}`);
+      }
     };
 
     this.scene.onHover = (hit) => {
