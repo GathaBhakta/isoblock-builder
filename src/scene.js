@@ -1,0 +1,495 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import {
+  buildCubeMesh, buildSphereMesh,
+  buildGhostCube, buildHighlight,
+  disposeMesh,
+} from './cell.js';
+
+const DEG = Math.PI / 180;
+const ANIM_MS = 400;
+
+function easeInOut(t) {
+  return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
+}
+
+export class IsoScene {
+  constructor(container, grid) {
+    this.container = container;
+    this.grid = grid;
+    this.viewMode = 'iso';
+    this.fillMode = false;
+    this.bgOpacity = 0.20;
+    this.bgColor = '#F2EDE4';
+
+    this._selectedKeys = new Set();
+    this._cellMeshMap = new Map(); // "col,row" → Mesh
+    this._highlightGroup = new THREE.Group();
+    this._cellGroup = new THREE.Group();
+    this._ghostGroup = new THREE.Group();
+
+    this._camAnim = null;
+    this._clock = new THREE.Clock();
+
+    this._hoverMesh = null;
+    this._painting = false;
+    this._paintAction = null;
+
+    this.onCellInteract = null; // (col, row, action: 'click'|'delete', isShift) => void
+    this.onHover = null; // (col, row) | null => void
+
+    this._init();
+  }
+
+  _init() {
+    this._setupRenderer();
+    this._setupScene();
+    this._setupCameras();
+    this._setupControls();
+    this._bindEvents();
+    this._rebuild();
+    this._animate();
+  }
+
+  _setupRenderer() {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.setPixelRatio(window.devicePixelRatio);
+    this.renderer.setClearColor(new THREE.Color(this.bgColor));
+    this.container.appendChild(this.renderer.domElement);
+    this._resize();
+  }
+
+  _setupScene() {
+    this.scene = new THREE.Scene();
+    this.scene.add(this._cellGroup);
+    this.scene.add(this._ghostGroup);
+    this.scene.add(this._highlightGroup);
+
+    // Ground plane (invisible, for raycasting)
+    const groundGeo = new THREE.PlaneGeometry(100000, 100000);
+    const groundMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
+    this._ground = new THREE.Mesh(groundGeo, groundMat);
+    this._ground.rotation.x = -Math.PI / 2;
+    this._ground.position.y = -0.01;
+    this.scene.add(this._ground);
+
+    // Hover indicator (unit box, scaled per use)
+    const hvGeo = new THREE.BoxGeometry(1, 1, 1);
+    const hvMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff, transparent: true, opacity: 0.12, depthWrite: false,
+    });
+    this._hoverMesh = new THREE.Mesh(hvGeo, hvMat);
+    this._hoverMesh.visible = false;
+    this.scene.add(this._hoverMesh);
+
+    this._buildGridLines();
+  }
+
+  _buildGridLines() {
+    if (this._gridLines) {
+      this.scene.remove(this._gridLines);
+      this._gridLines.geometry.dispose();
+      this._gridLines.material.dispose();
+    }
+    const { cols, rows, cellSize } = this.grid;
+    const s = cellSize;
+    const w = cols * s, d = rows * s;
+    const pts = [];
+    for (let c = 0; c <= cols; c++) {
+      pts.push(new THREE.Vector3(c * s, 0, 0), new THREE.Vector3(c * s, 0, d));
+    }
+    for (let r = 0; r <= rows; r++) {
+      pts.push(new THREE.Vector3(0, 0, r * s), new THREE.Vector3(w, 0, r * s));
+    }
+    const geo = new THREE.BufferGeometry().setFromPoints(pts);
+    const mat = new THREE.LineBasicMaterial({ color: 0x888888, transparent: true, opacity: 0.20 });
+    this._gridLines = new THREE.LineSegments(geo, mat);
+    this.scene.add(this._gridLines);
+
+    // Ground quad (flat fill under grid)
+    if (this._groundQuad) {
+      this.scene.remove(this._groundQuad);
+      this._groundQuad.geometry.dispose();
+    }
+    const bgHex = parseInt(this.bgColor.replace('#', ''), 16);
+    const qGeo = new THREE.PlaneGeometry(w, d);
+    const qMat = new THREE.MeshBasicMaterial({ color: bgHex });
+    this._groundQuad = new THREE.Mesh(qGeo, qMat);
+    this._groundQuad.rotation.x = -Math.PI / 2;
+    this._groundQuad.position.set(w / 2, -0.02, d / 2);
+    this.scene.add(this._groundQuad);
+  }
+
+  _setupCameras() {
+    const aspect = this._aspect();
+    const frust = this._frustum();
+
+    this.orthoCamera = new THREE.OrthographicCamera(
+      -frust * aspect / 2, frust * aspect / 2,
+      frust / 2, -frust / 2,
+      0.1, 50000
+    );
+
+    this.perspCamera = new THREE.PerspectiveCamera(45, aspect, 0.1, 50000);
+
+    this._applyCameraForMode(this.viewMode, true);
+  }
+
+  _setupControls() {
+    this.controls = new OrbitControls(this.perspCamera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.07;
+    this.controls.minPolarAngle = 5 * DEG;
+    this.controls.maxPolarAngle = 85 * DEG;
+    this.controls.enabled = false;
+    this._syncControlsTarget();
+  }
+
+  _syncControlsTarget() {
+    const { x, z } = this.grid.center;
+    this.controls.target.set(x, 0, z);
+  }
+
+  _bindEvents() {
+    this._resizeFn = () => this._resize();
+    window.addEventListener('resize', this._resizeFn);
+
+    const el = this.renderer.domElement;
+    el.addEventListener('pointerdown', e => this._onPointerDown(e));
+    el.addEventListener('pointermove', e => this._onPointerMove(e));
+    el.addEventListener('pointerup', () => { this._painting = false; });
+    el.addEventListener('contextmenu', e => this._onContextMenu(e));
+  }
+
+  // ─── CAMERA ─────────────────────────────────────────────────────────────────
+
+  _aspect() {
+    return (this.container.clientWidth || 1) / (this.container.clientHeight || 1);
+  }
+
+  _frustum() {
+    const { cols, rows, cellSize } = this.grid;
+    const s = cellSize;
+    if (this.viewMode === '2d') return Math.max(cols * s, rows * s) * 1.3;
+    // ISO: diamond projection is wider than the grid's bounding box
+    return (cols + rows) * s * 0.85;
+  }
+
+  _camTargetForMode(mode) {
+    const { x, z } = this.grid.center;
+    const { cols, rows, cellSize } = this.grid;
+    const s = cellSize;
+    const D = Math.max(cols, rows) * s;
+
+    if (mode === '2d') {
+      return {
+        position: new THREE.Vector3(x, D * 3, z),
+        lookAt: new THREE.Vector3(x, 0, z),
+        up: new THREE.Vector3(0, 0, -1),
+      };
+    }
+    if (mode === 'iso') {
+      // True isometric: camera along (1,1,1) direction from target
+      // elevation ≈ 35.26°, azimuth = 45°
+      const dist = D * 1.5;
+      return {
+        // Y = dist gives true isometric elevation (arctan(1/√2) ≈ 35.26°)
+      position: new THREE.Vector3(x + dist, dist, z + dist),
+        lookAt: new THREE.Vector3(x, 0, z),
+        up: new THREE.Vector3(0, 1, 0),
+      };
+    }
+    // 3d / orbit
+    return {
+      position: new THREE.Vector3(x + D * 1.2, D * 0.9, z + D * 1.2),
+      lookAt: new THREE.Vector3(x, 0, z),
+      up: new THREE.Vector3(0, 1, 0),
+    };
+  }
+
+  _applyCameraForMode(mode, instant = false, fromPos = null, fromLookAt = null) {
+    const target = this._camTargetForMode(mode);
+    const cam = mode === '3d' ? this.perspCamera : this.orthoCamera;
+
+    if (instant) {
+      cam.position.copy(target.position);
+      cam.up.copy(target.up);
+      cam.lookAt(target.lookAt);
+      cam.updateProjectionMatrix();
+      this._currentLookAt = target.lookAt.clone();
+      return;
+    }
+
+    const from = {
+      position: fromPos ?? cam.position.clone(),
+      lookAt: fromLookAt ?? (this._currentLookAt?.clone() ?? target.lookAt.clone()),
+    };
+
+    this._camAnim = {
+      from,
+      to: { position: target.position, lookAt: target.lookAt, up: target.up },
+      elapsed: 0,
+      mode,
+    };
+
+    // Snap the incoming camera to current position so no jump on type switch
+    cam.position.copy(from.position);
+    cam.up.copy(target.up);
+    cam.lookAt(from.lookAt);
+    cam.updateProjectionMatrix();
+  }
+
+  _tickCamAnim(delta) {
+    if (!this._camAnim) return;
+    const anim = this._camAnim;
+    anim.elapsed += delta * 1000;
+    const t = easeInOut(Math.min(1, anim.elapsed / ANIM_MS));
+
+    const cam = anim.mode === '3d' ? this.perspCamera : this.orthoCamera;
+    cam.position.lerpVectors(anim.from.position, anim.to.position, t);
+
+    const lookAt = new THREE.Vector3().lerpVectors(anim.from.lookAt, anim.to.lookAt, t);
+    this._currentLookAt = lookAt.clone();
+    cam.up.copy(anim.to.up);
+    cam.lookAt(lookAt);
+    cam.updateProjectionMatrix();
+
+    if (t >= 1) this._camAnim = null;
+  }
+
+  get _activeCamera() {
+    return this.viewMode === '3d' ? this.perspCamera : this.orthoCamera;
+  }
+
+  // ─── RESIZE ─────────────────────────────────────────────────────────────────
+
+  _resize() {
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    if (!w || !h) return;
+    this.renderer.setSize(w, h);
+    const aspect = w / h;
+    const frust = this._frustum();
+    this.orthoCamera.left = -frust * aspect / 2;
+    this.orthoCamera.right = frust * aspect / 2;
+    this.orthoCamera.top = frust / 2;
+    this.orthoCamera.bottom = -frust / 2;
+    this.orthoCamera.updateProjectionMatrix();
+    this.perspCamera.aspect = aspect;
+    this.perspCamera.updateProjectionMatrix();
+  }
+
+  // ─── GRID REBUILD ────────────────────────────────────────────────────────────
+
+  _rebuild() {
+    this._clearGroup(this._cellGroup);
+    this._clearGroup(this._ghostGroup);
+    this._cellMeshMap.clear();
+
+    const s = this.grid.cellSize;
+    const { cols, rows } = this.grid;
+
+    // Ghost fill for empty cells
+    if (this.fillMode) {
+      for (let c = 0; c < cols; c++) {
+        for (let r = 0; r < rows; r++) {
+          if (!this.grid.get(c, r)) {
+            this._ghostGroup.add(buildGhostCube(c, r, s, this.bgOpacity));
+          }
+        }
+      }
+    }
+
+    // Cell meshes
+    for (const cell of this.grid.entries()) {
+      const mesh = cell.shape === 'sphere'
+        ? buildSphereMesh(cell.col, cell.row, cell, s)
+        : buildCubeMesh(cell.col, cell.row, cell, s);
+      this._cellGroup.add(mesh);
+      this._cellMeshMap.set(`${cell.col},${cell.row}`, mesh);
+    }
+
+    this._rebuildHighlights();
+  }
+
+  _rebuildHighlights() {
+    this._clearGroup(this._highlightGroup);
+    for (const key of this._selectedKeys) {
+      const [col, row] = key.split(',').map(Number);
+      const data = this.grid.get(col, row);
+      if (data) {
+        this._highlightGroup.add(buildHighlight(col, row, data, this.grid.cellSize));
+      }
+    }
+  }
+
+  _clearGroup(group) {
+    while (group.children.length) {
+      const m = group.children[0];
+      disposeMesh(m);
+      group.remove(m);
+    }
+  }
+
+  // ─── INTERACTION ────────────────────────────────────────────────────────────
+
+  _raycastCell(event) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(nx, ny), this._activeCamera);
+
+    // Hit existing cell meshes first
+    const meshHits = raycaster.intersectObjects(this._cellGroup.children, false);
+    if (meshHits.length > 0) {
+      const { col, row } = meshHits[0].object.userData;
+      if (col !== undefined) return { col, row };
+    }
+
+    // Fall back to ground plane
+    const groundHits = raycaster.intersectObject(this._ground);
+    if (groundHits.length > 0) {
+      const pt = groundHits[0].point;
+      const s = this.grid.cellSize;
+      const col = Math.floor(pt.x / s);
+      const row = Math.floor(pt.z / s);
+      if (this.grid.inBounds(col, row)) return { col, row };
+    }
+
+    return null;
+  }
+
+  _onPointerDown(e) {
+    if (this.viewMode === '3d') return;
+    if (e.button !== 0) return;
+    const hit = this._raycastCell(e);
+    if (hit) {
+      this._painting = true;
+      this._paintAction = 'set';
+      if (this.onCellInteract) this.onCellInteract(hit.col, hit.row, 'click', e.shiftKey, hit.fromMesh);
+    } else {
+      // Click on empty area → deselect
+      if (!e.shiftKey) this.clearSelection();
+    }
+  }
+
+  _onPointerMove(e) {
+    const hit = this._raycastCell(e);
+
+    // Update hover
+    if (hit && this.viewMode !== '3d') {
+      const s = this.grid.cellSize;
+      const existingCell = this.grid.get(hit.col, hit.row);
+      const ht = existingCell ? (existingCell.h > 0 ? existingCell.h * s * 0.5 : s * 0.1) : s * 0.1;
+      this._hoverMesh.scale.set(s, ht + 2, s);
+      this._hoverMesh.position.set(hit.col * s + s / 2, ht / 2, hit.row * s + s / 2);
+      this._hoverMesh.visible = true;
+      this.renderer.domElement.style.cursor = 'crosshair';
+    } else {
+      this._hoverMesh.visible = false;
+      this.renderer.domElement.style.cursor = this.viewMode === '3d' ? 'grab' : 'default';
+    }
+
+    if (this.onHover) this.onHover(hit);
+
+    // Paint drag
+    if (this._painting && this.viewMode !== '3d' && hit) {
+      if (this.onCellInteract) this.onCellInteract(hit.col, hit.row, 'click', false, hit.fromMesh);
+    }
+  }
+
+  _onContextMenu(e) {
+    e.preventDefault();
+    if (this.viewMode === '3d') return;
+    const hit = this._raycastCell(e);
+    if (hit && this.onCellInteract) this.onCellInteract(hit.col, hit.row, 'delete', false);
+  }
+
+  // ─── SELECTION ───────────────────────────────────────────────────────────────
+
+  selectCell(col, row, additive = false) {
+    if (!additive) this._selectedKeys.clear();
+    const key = `${col},${row}`;
+    if (additive && this._selectedKeys.has(key)) {
+      this._selectedKeys.delete(key);
+    } else {
+      this._selectedKeys.add(key);
+    }
+    this._rebuildHighlights();
+    return [...this._selectedKeys];
+  }
+
+  clearSelection() {
+    this._selectedKeys.clear();
+    this._rebuildHighlights();
+  }
+
+  get selectedKeys() { return [...this._selectedKeys]; }
+
+  // ─── PUBLIC API ──────────────────────────────────────────────────────────────
+
+  setViewMode(mode) {
+    // Capture current camera state BEFORE updating viewMode
+    const activeCam = this.viewMode === '3d' ? this.perspCamera : this.orthoCamera;
+    const fromPos = activeCam.position.clone();
+    const fromLookAt = this._currentLookAt?.clone() ?? this._camTargetForMode(mode).lookAt.clone();
+
+    this.viewMode = mode;
+    this.controls.enabled = (mode === '3d');
+    if (mode === '3d') {
+      this._syncControlsTarget();
+      this.controls.update();
+    }
+    this._hoverMesh.visible = false;
+    this._applyCameraForMode(mode, false, fromPos, fromLookAt);
+    this._resize();
+  }
+
+  setBackground(hex) {
+    this.bgColor = hex;
+    this.renderer.setClearColor(new THREE.Color(hex));
+    if (this._groundQuad) {
+      this._groundQuad.material.color.set(hex);
+    }
+  }
+
+  setFillMode(on, opacityPercent) {
+    this.fillMode = on;
+    if (opacityPercent !== undefined) this.bgOpacity = opacityPercent / 100;
+    this._rebuild();
+  }
+
+  rebuildForGridChange() {
+    this._clearGroup(this._cellGroup);
+    this._clearGroup(this._ghostGroup);
+    this._cellMeshMap.clear();
+    this._buildGridLines();
+    this._resize();
+    this._applyCameraForMode(this.viewMode, true);
+    this._syncControlsTarget();
+    this._rebuild();
+  }
+
+  rebuildCells() {
+    this._rebuild();
+  }
+
+  // ─── RENDER LOOP ─────────────────────────────────────────────────────────────
+
+  _animate() {
+    this._rafId = requestAnimationFrame(() => this._animate());
+    const delta = this._clock.getDelta();
+    this._tickCamAnim(delta);
+    if (this.viewMode === '3d') this.controls.update();
+    this.renderer.render(this.scene, this._activeCamera);
+  }
+
+  dispose() {
+    cancelAnimationFrame(this._rafId);
+    window.removeEventListener('resize', this._resizeFn);
+    this.controls.dispose();
+    this.renderer.dispose();
+  }
+}

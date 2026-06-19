@@ -1,0 +1,7 @@
+{
+  "name": "isoblock-builder",
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "npx serve . -l 3000"
+  }
+}
