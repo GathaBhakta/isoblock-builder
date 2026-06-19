@@ -25,18 +25,26 @@ export class IsoScene {
     this._selectedKeys = new Set();
     this._cellMeshMap = new Map(); // "col,row" → Mesh
     this._highlightGroup = new THREE.Group();
-    this._cellGroup = new THREE.Group();
-    this._ghostGroup = new THREE.Group();
+    this._cellGroup     = new THREE.Group();
+    this._ghostGroup    = new THREE.Group();
+    this._hoverLiftGroup = new THREE.Group();
+    this._clickLiftGroup = new THREE.Group();
 
     this._camAnim = null;
     this._clock = new THREE.Clock();
 
     this._hoverMesh = null;
-    this._painting = false;
+    this._painting  = false;
     this._paintAction = null;
 
-    this.onCellInteract = null; // (col, row, action: 'click'|'delete', isShift) => void
-    this.onHover = null; // (col, row) | null => void
+    // Hover/click lift state (set by app when in scroll tab)
+    this._hoverLiftKey = null;           // "col,row" currently lift-previewed
+    this._clickedKeys  = new Set();      // keys toggled by click lift
+    this.hoverLiftConfig = null;         // { lift, cells } | null
+    this.clickLiftConfig = null;         // { lift, cells } | null
+
+    this.onCellInteract = null; // (col, row, action, isShift, fromMesh) => void
+    this.onHover = null;        // ({col,row}|null) => void
 
     this._init();
   }
@@ -63,6 +71,8 @@ export class IsoScene {
     this.scene = new THREE.Scene();
     this.scene.add(this._cellGroup);
     this.scene.add(this._ghostGroup);
+    this.scene.add(this._hoverLiftGroup);
+    this.scene.add(this._clickLiftGroup);
     this.scene.add(this._highlightGroup);
 
     // Ground plane (invisible, for raycasting)
@@ -281,11 +291,17 @@ export class IsoScene {
 
   // ─── GRID REBUILD ────────────────────────────────────────────────────────────
 
-  _rebuild() {
+  // cellsMap: optional Map<"col,row", cellData>; defaults to this.grid.cells
+  _rebuild(cellsMap = null) {
     this._clearGroup(this._cellGroup);
     this._clearGroup(this._ghostGroup);
+    this._clearGroup(this._hoverLiftGroup);
+    this._clearGroup(this._clickLiftGroup);
     this._cellMeshMap.clear();
+    this._hoverLiftKey = null;
 
+    const source = cellsMap ?? this.grid.cells;
+    this._lastSource = source;
     const s = this.grid.cellSize;
     const { cols, rows } = this.grid;
 
@@ -293,7 +309,7 @@ export class IsoScene {
     if (this.fillMode) {
       for (let c = 0; c < cols; c++) {
         for (let r = 0; r < rows; r++) {
-          if (!this.grid.get(c, r)) {
+          if (!source.has(`${c},${r}`)) {
             this._ghostGroup.add(buildGhostCube(c, r, s, this.bgOpacity));
           }
         }
@@ -301,12 +317,14 @@ export class IsoScene {
     }
 
     // Cell meshes
-    for (const cell of this.grid.entries()) {
-      const mesh = cell.shape === 'sphere'
-        ? buildSphereMesh(cell.col, cell.row, cell, s)
-        : buildCubeMesh(cell.col, cell.row, cell, s);
+    for (const [k, data] of source) {
+      const [col, row] = k.split(',').map(Number);
+      if (col >= cols || row >= rows) continue;
+      const mesh = (data.shape === 'sphere')
+        ? buildSphereMesh(col, row, data, s)
+        : buildCubeMesh(col, row, data, s);
       this._cellGroup.add(mesh);
-      this._cellMeshMap.set(`${cell.col},${cell.row}`, mesh);
+      this._cellMeshMap.set(k, mesh);
     }
 
     this._rebuildHighlights();
@@ -316,9 +334,12 @@ export class IsoScene {
     this._clearGroup(this._highlightGroup);
     for (const key of this._selectedKeys) {
       const [col, row] = key.split(',').map(Number);
-      const data = this.grid.get(col, row);
-      if (data) {
-        this._highlightGroup.add(buildHighlight(col, row, data, this.grid.cellSize));
+      // Look up data from whatever was last rendered
+      const mesh = this._cellMeshMap.get(key);
+      if (mesh) {
+        // Rebuild highlight based on cell mesh's current position/userData
+        const data = this._lastSource?.get(key) ?? this.grid.get(col, row);
+        if (data) this._highlightGroup.add(buildHighlight(col, row, data, this.grid.cellSize));
       }
     }
   }
@@ -378,11 +399,11 @@ export class IsoScene {
   _onPointerMove(e) {
     const hit = this._raycastCell(e);
 
-    // Update hover
+    // Update hover overlay (always)
     if (hit && this.viewMode !== '3d') {
       const s = this.grid.cellSize;
-      const existingCell = this.grid.get(hit.col, hit.row);
-      const ht = existingCell ? (existingCell.h > 0 ? existingCell.h * s * 0.5 : s * 0.1) : s * 0.1;
+      const cellData = this._lastSource?.get(`${hit.col},${hit.row}`);
+      const ht = cellData ? (cellData.h > 0 ? cellData.h * s * 0.5 : s * 0.1) : s * 0.1;
       this._hoverMesh.scale.set(s, ht + 2, s);
       this._hoverMesh.position.set(hit.col * s + s / 2, ht / 2, hit.row * s + s / 2);
       this._hoverMesh.visible = true;
@@ -390,6 +411,13 @@ export class IsoScene {
     } else {
       this._hoverMesh.visible = false;
       this.renderer.domElement.style.cursor = this.viewMode === '3d' ? 'grab' : 'default';
+    }
+
+    // Hover lift effect (scroll tab only, display-only)
+    if (hit && this.hoverLiftConfig?.lift > 0) {
+      this._applyHoverLift(hit.col, hit.row);
+    } else if (this._hoverLiftKey) {
+      this._clearHoverLift();
     }
 
     if (this.onHover) this.onHover(hit);
@@ -474,6 +502,83 @@ export class IsoScene {
 
   rebuildCells() {
     this._rebuild();
+  }
+
+  // ─── PHASE 2: RENDER FROM MAP ────────────────────────────────────────────────
+
+  renderFromMap(cellsMap) {
+    this._rebuild(cellsMap);
+  }
+
+  // ─── PHASE 2: HOVER LIFT ─────────────────────────────────────────────────────
+
+  _applyHoverLift(col, row) {
+    const key = `${col},${row}`;
+    if (this._hoverLiftKey === key) return; // already applied
+    this._clearHoverLift();
+
+    const { cells, lift } = this.hoverLiftConfig;
+    const data = cells?.get(key);
+    if (!data) return;
+
+    const orig = this._cellMeshMap.get(key);
+    if (orig) orig.visible = false;
+
+    const liftedData = { ...data, h: Math.min(5, data.h + lift) };
+    const s = this.grid.cellSize;
+    const mesh = liftedData.shape === 'sphere'
+      ? buildSphereMesh(col, row, liftedData, s)
+      : buildCubeMesh(col, row, liftedData, s);
+    this._hoverLiftGroup.add(mesh);
+    this._hoverLiftKey = key;
+  }
+
+  _clearHoverLift() {
+    if (!this._hoverLiftKey) return;
+    const orig = this._cellMeshMap.get(this._hoverLiftKey);
+    if (orig) orig.visible = true;
+    this._clearGroup(this._hoverLiftGroup);
+    this._hoverLiftKey = null;
+  }
+
+  // ─── PHASE 2: CLICK LIFT ─────────────────────────────────────────────────────
+
+  toggleClickLift(col, row) {
+    const key = `${col},${row}`;
+    if (this._clickedKeys.has(key)) {
+      this._clickedKeys.delete(key);
+    } else {
+      this._clickedKeys.add(key);
+    }
+    this._rebuildClickLifts();
+  }
+
+  clearClickLifts() {
+    this._clickedKeys.clear();
+    this._clearGroup(this._clickLiftGroup);
+    for (const [, mesh] of this._cellMeshMap) mesh.visible = true;
+  }
+
+  _rebuildClickLifts() {
+    this._clearGroup(this._clickLiftGroup);
+    if (!this.clickLiftConfig) return;
+    const { cells, lift } = this.clickLiftConfig;
+    const s = this.grid.cellSize;
+
+    for (const key of this._clickedKeys) {
+      const [col, row] = key.split(',').map(Number);
+      const data = cells?.get(key);
+      if (!data || lift <= 0) continue;
+
+      const orig = this._cellMeshMap.get(key);
+      if (orig) orig.visible = false;
+
+      const liftedData = { ...data, h: Math.min(5, data.h + lift) };
+      const mesh = liftedData.shape === 'sphere'
+        ? buildSphereMesh(col, row, liftedData, s)
+        : buildCubeMesh(col, row, liftedData, s);
+      this._clickLiftGroup.add(mesh);
+    }
   }
 
   // ─── RENDER LOOP ─────────────────────────────────────────────────────────────
