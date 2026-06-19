@@ -207,7 +207,7 @@ export class IsoScene {
     };
   }
 
-  _applyCameraForMode(mode, instant = false) {
+  _applyCameraForMode(mode, instant = false, fromPos = null, fromLookAt = null) {
     const target = this._camTargetForMode(mode);
     const cam = mode === '3d' ? this.perspCamera : this.orthoCamera;
 
@@ -216,13 +216,13 @@ export class IsoScene {
       cam.up.copy(target.up);
       cam.lookAt(target.lookAt);
       cam.updateProjectionMatrix();
+      this._currentLookAt = target.lookAt.clone();
       return;
     }
 
-    const prevCam = this.viewMode === '3d' ? this.perspCamera : this.orthoCamera;
     const from = {
-      position: prevCam.position.clone(),
-      lookAt: this._currentLookAt?.clone() ?? target.lookAt.clone(),
+      position: fromPos ?? cam.position.clone(),
+      lookAt: fromLookAt ?? (this._currentLookAt?.clone() ?? target.lookAt.clone()),
     };
 
     this._camAnim = {
@@ -232,18 +232,11 @@ export class IsoScene {
       mode,
     };
 
-    // Immediately switch camera type and sync position so no jump
-    if (mode === '3d') {
-      this.perspCamera.position.copy(from.position);
-      this.perspCamera.up.set(0, 1, 0);
-      this.perspCamera.lookAt(from.lookAt);
-      this.perspCamera.updateProjectionMatrix();
-    } else {
-      this.orthoCamera.position.copy(from.position);
-      this.orthoCamera.up.copy(target.up);
-      this.orthoCamera.lookAt(from.lookAt);
-      this.orthoCamera.updateProjectionMatrix();
-    }
+    // Snap the incoming camera to current position so no jump on type switch
+    cam.position.copy(from.position);
+    cam.up.copy(target.up);
+    cam.lookAt(from.lookAt);
+    cam.updateProjectionMatrix();
   }
 
   _tickCamAnim(delta) {
@@ -438,7 +431,11 @@ export class IsoScene {
   // ─── PUBLIC API ──────────────────────────────────────────────────────────────
 
   setViewMode(mode) {
-    const prev = this.viewMode;
+    // Capture current camera state BEFORE updating viewMode
+    const activeCam = this.viewMode === '3d' ? this.perspCamera : this.orthoCamera;
+    const fromPos = activeCam.position.clone();
+    const fromLookAt = this._currentLookAt?.clone() ?? this._camTargetForMode(mode).lookAt.clone();
+
     this.viewMode = mode;
     this.controls.enabled = (mode === '3d');
     if (mode === '3d') {
@@ -446,9 +443,7 @@ export class IsoScene {
       this.controls.update();
     }
     this._hoverMesh.visible = false;
-    this._applyCameraForMode(mode, false);
-
-    // Sync ortho frustum on mode switch
+    this._applyCameraForMode(mode, false, fromPos, fromLookAt);
     this._resize();
   }
 
