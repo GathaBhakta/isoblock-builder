@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IsoBlock Builder</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app">
+
+    <aside id="sidebar">
+      <div id="sidebar-inner">
+
+        <header class="sb-header">
+          <span class="sb-logo">IsoBlock</span>
+        </header>
+
+        <!-- 1. GRID CONFIG -->
+        <section class="sb-section">
+          <p class="sb-label">Grid</p>
+          <div class="row gap-8">
+            <div class="field-group">
+              <label class="field-label">Cols</label>
+              <input id="grid-cols" type="number" class="num-input" value="10" min="4" max="20">
+            </div>
+            <div class="field-group">
+              <label class="field-label">Rows</label>
+              <input id="grid-rows" type="number" class="num-input" value="7" min="3" max="14">
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label">Cell size</label>
+            <div class="row gap-6">
+              <select id="cell-size-preset" class="select-input">
+                <option value="16">16 px</option>
+                <option value="24">24 px</option>
+                <option value="32" selected>32 px</option>
+                <option value="40">40 px</option>
+                <option value="48">48 px</option>
+                <option value="custom">Custom…</option>
+              </select>
+              <input id="cell-size-custom" type="text" class="num-input" value="32" placeholder="px">
+            </div>
+            <p class="field-error" id="cell-size-error"></p>
+          </div>
+        </section>
+
+        <!-- 2. CELL EDITOR (shown when cell selected) -->
+        <section class="sb-section" id="cell-editor" style="display:none">
+          <p class="sb-label">Cell <span id="cell-coord" class="sb-label-dim"></span></p>
+
+          <div class="field-group">
+            <label class="field-label">Height</label>
+            <div class="height-btns" id="height-btns">
+              <button class="h-btn active" data-level="0">Flat</button>
+              <button class="h-btn" data-level="1">Low</button>
+              <button class="h-btn" data-level="2">Mid</button>
+              <button class="h-btn" data-level="3">High</button>
+              <button class="h-btn" data-level="4">Tall</button>
+              <button class="h-btn" data-level="5">Max</button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label">Colour</label>
+            <div class="color-row">
+              <input id="cell-color" type="color" value="#9A8AB0" class="color-swatch-input">
+              <span id="cell-color-hex" class="hex-label">#9A8AB0</span>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label">Shape</label>
+            <div class="btn-group" id="shape-toggle">
+              <button class="seg active" data-shape="cube">Cube</button>
+              <button class="seg" data-shape="sphere">Sphere</button>
+            </div>
+          </div>
+
+          <button class="btn-ghost btn-danger" id="delete-cell-btn">Remove cell</button>
+        </section>
+
+        <!-- 3. TOOL (when nothing selected) -->
+        <section class="sb-section" id="tool-section">
+          <p class="sb-label">Tool</p>
+          <div class="field-group">
+            <label class="field-label">Height</label>
+            <div class="height-btns" id="tool-height-btns">
+              <button class="h-btn active" data-level="0">Flat</button>
+              <button class="h-btn" data-level="1">Low</button>
+              <button class="h-btn" data-level="2">Mid</button>
+              <button class="h-btn" data-level="3">High</button>
+              <button class="h-btn" data-level="4">Tall</button>
+              <button class="h-btn" data-level="5">Max</button>
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label">Colour</label>
+            <div class="color-row">
+              <input id="tool-color" type="color" value="#9A8AB0" class="color-swatch-input">
+              <span id="tool-color-hex" class="hex-label">#9A8AB0</span>
+            </div>
+            <div class="swatches" id="tool-swatches"></div>
+          </div>
+          <div class="field-group">
+            <label class="field-label">Shape</label>
+            <div class="btn-group" id="tool-shape-toggle">
+              <button class="seg active" data-shape="cube">Cube</button>
+              <button class="seg" data-shape="sphere">Sphere</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. VIEW -->
+        <section class="sb-section">
+          <p class="sb-label">View</p>
+          <div class="btn-group" id="view-btns">
+            <button class="seg" data-view="2d">2D</button>
+            <button class="seg active" data-view="iso">ISO</button>
+            <button class="seg" data-view="3d">3D</button>
+          </div>
+          <div class="field-group">
+            <label class="field-label">Background</label>
+            <div class="color-row">
+              <input id="bg-color" type="color" value="#F2EDE4" class="color-swatch-input">
+              <span id="bg-color-hex" class="hex-label">#F2EDE4</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. FILL MODE -->
+        <section class="sb-section">
+          <div class="toggle-row">
+            <span class="field-label">Full cube fill</span>
+            <label class="toggle-switch">
+              <input type="checkbox" id="fill-toggle">
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+          <div id="fill-options" style="display:none" class="field-group">
+            <label class="field-label">BG opacity <span id="opacity-val">20</span>%</label>
+            <input type="range" id="opacity-slider" min="0" max="100" value="20">
+          </div>
+        </section>
+
+        <!-- ACTIONS -->
+        <section class="sb-section">
+          <button class="btn-ghost btn-danger" id="clear-all-btn">Clear all</button>
+        </section>
+
+      </div>
+    </aside>
+
+    <main id="viewport">
+      <div id="canvas-wrap"></div>
+      <div id="status-bar">
+        <span id="status-text">Click a cell to select · Right-click to remove</span>
+        <span id="status-mode">ISO</span>
+      </div>
+    </main>
+
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
