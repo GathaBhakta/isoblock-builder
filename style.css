@@ -583,3 +583,79 @@ input[type="range"] {
   letter-spacing: 0.08em;
   color: var(--accent-light);
 }
+
+/* ── COLOR SECTION ───────────────────────────────────────────────────────────── */
+.color-empty-hint {
+  font-size: 10px;
+  color: var(--text-dim);
+  opacity: 0.6;
+  font-style: italic;
+}
+
+/* ── ICON BUTTONS ────────────────────────────────────────────────────────────── */
+.icon-btn {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font);
+  transition: all 0.12s;
+}
+.icon-btn:hover { border-color: var(--accent-light); color: var(--text); }
+.icon-btn.icon-btn-danger { color: var(--danger); border-color: var(--danger); }
+.icon-btn.icon-btn-danger:hover { background: var(--danger); color: #fff; }
+.icon-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+
+/* ── MINI VIEWPORTS ──────────────────────────────────────────────────────────── */
+#mini-views {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.mini-view {
+  position: relative;
+  width: 160px;
+  height: 100px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(255,255,255,0.10);
+  background: #0d0d14;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+.mini-view:hover { border-color: var(--accent-light); }
+
+.mini-view canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.mini-label {
+  position: absolute;
+  top: 5px;
+  left: 7px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(255,255,255,0.45);
+  pointer-events: none;
+  font-family: var(--font);
+}

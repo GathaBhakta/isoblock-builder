@@ -118,7 +118,6 @@
                   <input id="tool-color" type="color" value="#9A8AB0" class="color-swatch-input">
                   <span id="tool-color-hex" class="hex-label">#9A8AB0</span>
                 </div>
-                <div class="swatches" id="tool-swatches"></div>
               </div>
               <div class="field-group">
                 <label class="field-label">Shape</label>
@@ -129,7 +128,39 @@
               </div>
             </section>
 
-            <!-- 4. VIEW -->
+            <!-- 4. COLORS -->
+            <section class="sb-section">
+              <div class="row gap-6" style="margin-bottom:2px">
+                <p class="sb-label" style="margin:0;flex:1">Colors</p>
+                <div class="btn-group" id="color-mode-btns" style="width:auto">
+                  <button class="seg active" data-ctab="history" style="padding:3px 10px">History</button>
+                  <button class="seg" data-ctab="palette" style="padding:3px 10px">Palettes</button>
+                </div>
+              </div>
+
+              <!-- History panel -->
+              <div id="color-history-panel">
+                <div class="swatches" id="color-history-dots">
+                  <span class="color-empty-hint">No colors yet</span>
+                </div>
+              </div>
+
+              <!-- Palettes panel -->
+              <div id="color-palette-panel" style="display:none">
+                <div class="row gap-6">
+                  <select id="palette-select" class="select-input" style="flex:1;min-width:0"></select>
+                  <button class="icon-btn" id="palette-new-btn" title="New palette">+</button>
+                  <button class="icon-btn icon-btn-danger" id="palette-del-btn" title="Delete palette">×</button>
+                </div>
+                <input id="palette-name" type="text" class="text-input" placeholder="Palette name">
+                <div class="swatches" id="palette-color-dots">
+                  <span class="color-empty-hint">Empty · right-click to remove</span>
+                </div>
+                <button class="btn-ghost" id="palette-add-color">+ Add current color</button>
+              </div>
+            </section>
+
+            <!-- 5. VIEW -->
             <section class="sb-section">
               <p class="sb-label">View</p>
               <div class="btn-group" id="view-btns">
@@ -281,7 +312,16 @@
 
       <!-- ── VIEWPORT ──────────────────────────────────────────────────────── -->
       <main id="viewport">
-        <div id="canvas-wrap"></div>
+        <div id="canvas-wrap">
+          <div id="mini-views">
+            <div class="mini-view" id="mini-0">
+              <span class="mini-label" id="mini-label-0">2D</span>
+            </div>
+            <div class="mini-view" id="mini-1">
+              <span class="mini-label" id="mini-label-1">ISO</span>
+            </div>
+          </div>
+        </div>
 
         <!-- Timeline strip (scroll tab only) -->
         <div id="timeline-strip" style="display:none">

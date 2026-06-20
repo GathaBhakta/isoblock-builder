@@ -2,7 +2,11 @@ import { Grid } from './grid.js';
 import { IsoScene } from './scene.js';
 import { StampManager } from './stamps.js';
 import { Timeline } from './timeline.js';
-import { initSidebar, updateCellEditor } from './sidebar.js';
+import { PaletteManager } from './palette.js';
+import {
+  initSidebar, updateCellEditor,
+  initColorSection, updateColorHistory,
+} from './sidebar.js';
 import { initScrollSidebar, updateScrollStampPanel, updateScrollCellEditor } from './scrollTab.js';
 
 class App {
@@ -10,6 +14,7 @@ class App {
     this.grid      = new Grid(10, 7, 32);
     this.tool      = { h: 0, color: '#9A8AB0', shape: 'cube' };
     this.activeTab = 'editor';
+    this.pm        = new PaletteManager();
 
     // Phase 2 state
     this.sm           = new StampManager();
@@ -30,6 +35,7 @@ class App {
     };
 
     this.scene.onHover = hit => this._onHover(hit);
+    this.scene.onMiniViewClick = mode => this.setViewMode(mode);
 
     // Init timeline (hidden until scroll tab)
     const strip = document.getElementById('timeline-strip');
@@ -40,6 +46,7 @@ class App {
 
     // Init sidebars
     initSidebar(this);
+    initColorSection(this);
     initScrollSidebar(this);
 
     // Tab switching
@@ -105,6 +112,8 @@ class App {
       this._setStatus(`(${col}, ${row}) · h${existing.h} · ${existing.shape}`);
     } else {
       this.grid.set(col, row, { h: this.tool.h, color: this.tool.color, shape: this.tool.shape });
+      this.pm.trackColor(this.tool.color);
+      updateColorHistory(this);
       this.scene.selectCell(col, row, isShift);
       this.scene.rebuildCells();
       updateCellEditor(this);

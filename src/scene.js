@@ -43,8 +43,16 @@ export class IsoScene {
     this.hoverLiftConfig = null;         // { lift, cells } | null
     this.clickLiftConfig = null;         // { lift, cells } | null
 
-    this.onCellInteract = null; // (col, row, action, isShift, fromMesh) => void
-    this.onHover = null;        // ({col,row}|null) => void
+    // Middle-mouse orbit
+    this._orbitDrag = null;              // { x, y } while dragging
+
+    // Mini viewports
+    this._miniR    = null;               // [WebGLRenderer, WebGLRenderer]
+    this._miniCams = null;               // { '2d', 'iso', '3d' }
+
+    this.onCellInteract  = null; // (col, row, action, isShift, fromMesh) => void
+    this.onHover         = null; // ({col,row}|null) => void
+    this.onMiniViewClick = null; // (mode) => void
 
     this._init();
   }
@@ -53,6 +61,7 @@ export class IsoScene {
     this._setupRenderer();
     this._setupScene();
     this._setupCameras();
+    this._setupMiniViews();
     this._setupControls();
     this._bindEvents();
     this._rebuild();
@@ -165,10 +174,55 @@ export class IsoScene {
     window.addEventListener('resize', this._resizeFn);
 
     const el = this.renderer.domElement;
-    el.addEventListener('pointerdown', e => this._onPointerDown(e));
-    el.addEventListener('pointermove', e => this._onPointerMove(e));
-    el.addEventListener('pointerup', () => { this._painting = false; });
+
+    el.addEventListener('pointerdown', e => {
+      if (e.button === 1) {
+        e.preventDefault();
+        this._orbitDrag = { x: e.clientX, y: e.clientY };
+        el.setPointerCapture(e.pointerId);
+        // Suspend OrbitControls in 3D mode so they don't fight
+        if (this.viewMode === '3d') this.controls.enabled = false;
+        return;
+      }
+      this._onPointerDown(e);
+    });
+
+    el.addEventListener('pointermove', e => {
+      if (this._orbitDrag) { this._doOrbit(e); return; }
+      this._onPointerMove(e);
+    });
+
+    el.addEventListener('pointerup', e => {
+      if (e.button === 1) {
+        this._orbitDrag = null;
+        if (this.viewMode === '3d') this.controls.enabled = true;
+        return;
+      }
+      this._painting = false;
+    });
+
     el.addEventListener('contextmenu', e => this._onContextMenu(e));
+  }
+
+  _doOrbit(e) {
+    const dx = e.clientX - this._orbitDrag.x;
+    const dy = e.clientY - this._orbitDrag.y;
+    this._orbitDrag = { x: e.clientX, y: e.clientY };
+
+    const cam    = this._activeCamera;
+    const { x: cx, z: cz } = this.grid.center;
+    const target = this._currentLookAt?.clone() ?? new THREE.Vector3(cx, 0, cz);
+
+    const offset   = cam.position.clone().sub(target);
+    const spherical = new THREE.Spherical().setFromVector3(offset);
+    spherical.theta -= dx * 0.007;
+    spherical.phi   = Math.max(0.05, Math.min(Math.PI * 0.48, spherical.phi + dy * 0.007));
+
+    offset.setFromSpherical(spherical);
+    cam.position.copy(target).add(offset);
+    cam.lookAt(target);
+    cam.updateProjectionMatrix();
+    this._currentLookAt = target.clone();
   }
 
   // ─── CAMERA ─────────────────────────────────────────────────────────────────
@@ -461,8 +515,8 @@ export class IsoScene {
 
   setViewMode(mode) {
     // Capture current camera state BEFORE updating viewMode
-    const activeCam = this.viewMode === '3d' ? this.perspCamera : this.orthoCamera;
-    const fromPos = activeCam.position.clone();
+    const activeCam  = this.viewMode === '3d' ? this.perspCamera : this.orthoCamera;
+    const fromPos    = activeCam.position.clone();
     const fromLookAt = this._currentLookAt?.clone() ?? this._camTargetForMode(mode).lookAt.clone();
 
     this.viewMode = mode;
@@ -474,14 +528,20 @@ export class IsoScene {
     this._hoverMesh.visible = false;
     this._applyCameraForMode(mode, false, fromPos, fromLookAt);
     this._resize();
+
+    // Update which modes the mini views display
+    const others = ['2d', 'iso', '3d'].filter(m => m !== mode);
+    others.forEach((m, i) => {
+      const el = document.getElementById(`mini-label-${i}`);
+      if (el) el.textContent = m.toUpperCase();
+    });
   }
 
   setBackground(hex) {
     this.bgColor = hex;
     this.renderer.setClearColor(new THREE.Color(hex));
-    if (this._groundQuad) {
-      this._groundQuad.material.color.set(hex);
-    }
+    if (this._groundQuad) this._groundQuad.material.color.set(hex);
+    this._miniR?.forEach(r => r.setClearColor(new THREE.Color(hex)));
   }
 
   setFillMode(on, opacityPercent) {
@@ -498,6 +558,7 @@ export class IsoScene {
     this._resize();
     this._applyCameraForMode(this.viewMode, true);
     this._syncControlsTarget();
+    this._updateMiniCameras();
     this._rebuild();
   }
 
@@ -582,6 +643,95 @@ export class IsoScene {
     }
   }
 
+  // ─── MINI VIEWPORTS ──────────────────────────────────────────────────────────
+
+  _setupMiniViews() {
+    const divs = [document.getElementById('mini-0'), document.getElementById('mini-1')];
+    if (!divs[0]) return;
+
+    const W = 160, H = 100, aspect = W / H;
+    const f = this._frustum();
+
+    this._miniCams = {
+      '2d':  (() => {
+        const c = new THREE.OrthographicCamera(-f*aspect/2, f*aspect/2, f/2, -f/2, 0.1, 50000);
+        return c;
+      })(),
+      'iso': (() => {
+        const c = new THREE.OrthographicCamera(-f*aspect/2, f*aspect/2, f/2, -f/2, 0.1, 50000);
+        return c;
+      })(),
+      '3d':  new THREE.PerspectiveCamera(45, aspect, 0.1, 50000),
+    };
+
+    // Position all three mini cameras
+    ['2d', 'iso', '3d'].forEach(m => {
+      const t   = this._camTargetForMode(m);
+      const cam = this._miniCams[m];
+      cam.position.copy(t.position);
+      cam.up.copy(t.up);
+      cam.lookAt(t.lookAt);
+      cam.updateProjectionMatrix();
+    });
+
+    // Create renderers and insert into DOM before the label span
+    this._miniR = divs.map((div, i) => {
+      const r = new THREE.WebGLRenderer({ antialias: false });
+      r.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      r.setSize(W, H);
+      r.setClearColor(new THREE.Color(this.bgColor));
+      div.insertBefore(r.domElement, div.firstChild);
+      return r;
+    });
+
+    // Click to switch main view
+    divs.forEach((div, i) => {
+      div.addEventListener('click', () => {
+        const modes = ['2d', 'iso', '3d'].filter(m => m !== this.viewMode);
+        if (this.onMiniViewClick) this.onMiniViewClick(modes[i]);
+      });
+    });
+  }
+
+  _renderMiniViews() {
+    if (!this._miniR) return;
+    const modes = ['2d', 'iso', '3d'].filter(m => m !== this.viewMode);
+    modes.forEach((mode, i) => {
+      this._miniR[i].setClearColor(new THREE.Color(this.bgColor));
+      this._miniR[i].render(this.scene, this._miniCams[mode]);
+    });
+  }
+
+  _updateMiniCameras() {
+    if (!this._miniCams) return;
+    const aspect = 160 / 100;
+    const f = this._frustum();
+    ['2d', 'iso'].forEach(m => {
+      const cam = this._miniCams[m];
+      cam.left   = -f * aspect / 2;
+      cam.right  =  f * aspect / 2;
+      cam.top    =  f / 2;
+      cam.bottom = -f / 2;
+      const t = this._camTargetForMode(m);
+      cam.position.copy(t.position);
+      cam.up.copy(t.up);
+      cam.lookAt(t.lookAt);
+      cam.updateProjectionMatrix();
+    });
+    const t3 = this._camTargetForMode('3d');
+    this._miniCams['3d'].position.copy(t3.position);
+    this._miniCams['3d'].up.copy(t3.up);
+    this._miniCams['3d'].lookAt(t3.lookAt);
+    this._miniCams['3d'].updateProjectionMatrix();
+
+    // Update label text to reflect current viewMode
+    const others = ['2d', 'iso', '3d'].filter(m => m !== this.viewMode);
+    others.forEach((m, i) => {
+      const el = document.getElementById(`mini-label-${i}`);
+      if (el) el.textContent = m.toUpperCase();
+    });
+  }
+
   // ─── RENDER LOOP ─────────────────────────────────────────────────────────────
 
   _animate() {
@@ -590,6 +740,7 @@ export class IsoScene {
     this._tickCamAnim(delta);
     if (this.viewMode === '3d') this.controls.update();
     this.renderer.render(this.scene, this._activeCamera);
+    this._renderMiniViews();
   }
 
   dispose() {
