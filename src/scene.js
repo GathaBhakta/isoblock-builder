@@ -278,6 +278,7 @@ export class IsoScene {
     const h = this.container.clientHeight;
     if (!w || !h) return;
     this.renderer.setSize(w, h);
+    if (!this.orthoCamera) return; // cameras not yet initialized
     const aspect = w / h;
     const frust = this._frustum();
     this.orthoCamera.left = -frust * aspect / 2;
@@ -366,7 +367,7 @@ export class IsoScene {
     const meshHits = raycaster.intersectObjects(this._cellGroup.children, false);
     if (meshHits.length > 0) {
       const { col, row } = meshHits[0].object.userData;
-      if (col !== undefined) return { col, row };
+      if (col !== undefined) return { col, row, fromMesh: true };
     }
 
     // Fall back to ground plane
